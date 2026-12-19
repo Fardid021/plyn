@@ -17,8 +17,12 @@
 //! `enabled` (1), `device` (`hw:2,0`), `surround` (0.7), `front` (0.3), `gain` (1.0) and
 //! `offset_ms` (0; positive plays the ceiling later). Absent file = these defaults.
 //!
+//! Fed from both demuxers: direct play (`ff::demux`, the selected track as stored) and the HLS
+//! path (`ff::hls_feed_segment`, the server's AAC). Consecutive packets further apart than
+//! [`JUMP_NS`] (a seek) drop what is queued, so the lane restarts at the new position.
+//!
 //! ponytail: 48 kHz tracks only (every film codec the TV meets); a 44.1 kHz track leaves the lane
-//! silent and logs it. Direct play (`ff::demux`) only, not the HLS path.
+//! silent and logs it.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -70,6 +74,8 @@ const TICK_STALE_US: u64 = 450_000;
 const DECODE_LEAD_NS: i64 = 300_000_000;
 /// A queued packet this far behind the playhead is skipped undecoded.
 const STALE_PACKET_NS: i64 = 500_000_000;
+/// Consecutive packets further apart than this, either way, are a seek: drop what is queued.
+const JUMP_NS: i64 = 2_000_000_000;
 /// Compressed bytes waiting for the lane; the demuxer runs only a few seconds ahead (1 MiB audio lane).
 const INBOX_BYTE_LIMIT: usize = 8 << 20;
 const RELEASE_AFTER: Duration = Duration::from_secs(3);
@@ -239,15 +245,18 @@ impl Drop for Ctx {
 enum Msg {
     Open(Ctx, Config),
     Packet(Vec<u8>, i64),
+    /// A seek: forget the decoded buffer and the decoder's state.
+    Flush,
 }
 
 struct Inbox {
     msgs: VecDeque<Msg>,
     bytes: usize,
     overflow_logged: bool,
+    last_pts: Option<i64>,
 }
 
-static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false });
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false, last_pts: None });
 static WAKE: Condvar = Condvar::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TICK: Mutex<(i64, u64)> = Mutex::new((0, 0));
@@ -270,18 +279,39 @@ fn ensure_worker() {
     });
 }
 
-/// The demuxer opened its audio stream (`par` = that stream's parameters): set up a decoder for the lane.
+/// The direct-play demuxer opened its audio stream (`par` = that stream's parameters; null = no lane
+/// for this playback): set up a decoder for the lane.
 ///
 /// # Safety
-/// `par` must point at a live `AVCodecParameters` for the duration of the call.
+/// `par` must be null or point at a live `AVCodecParameters` for the duration of the call.
 pub unsafe fn open_stream(par: *const AVCodecParameters) {
-    ACTIVE.store(false, Ordering::Release);
-    let cfg = Config::read();
-    if !cfg.enabled || par.is_null() || !alsa_loaded() {
+    if par.is_null() {
+        ACTIVE.store(false, Ordering::Release);
         return;
     }
-    let codec = ffi::avcodec_find_decoder((*par).codec_id);
-    let name = CStr::from_ptr(ffi::avcodec_get_name((*par).codec_id)).to_string_lossy().into_owned();
+    open_decoder((*par).codec_id, par);
+}
+
+/// An HLS playback started (`audio` = it feeds audio). Its audio is AAC whose ADTS headers carry the
+/// configuration, so one decoder serves every segment and rendition.
+pub fn open_hls(audio: bool) {
+    if !audio {
+        ACTIVE.store(false, Ordering::Release);
+        return;
+    }
+    unsafe { open_decoder(ffi::AV_CODEC_ID_AAC, std::ptr::null()) };
+}
+
+/// # Safety
+/// `par` must be null or point at a live `AVCodecParameters` for the duration of the call.
+unsafe fn open_decoder(codec_id: c_int, par: *const AVCodecParameters) {
+    ACTIVE.store(false, Ordering::Release);
+    let cfg = Config::read();
+    if !cfg.enabled || !alsa_loaded() {
+        return;
+    }
+    let codec = ffi::avcodec_find_decoder(codec_id);
+    let name = CStr::from_ptr(ffi::avcodec_get_name(codec_id)).to_string_lossy().into_owned();
     if codec.is_null() {
         log(&format!("ceiling: no decoder for {name} - lane silent for this stream"));
         return;
@@ -290,18 +320,25 @@ pub unsafe fn open_stream(par: *const AVCodecParameters) {
     if ctx.is_null() {
         return;
     }
-    if ffi::avcodec_parameters_to_context(ctx, par) < 0 || ffi::avcodec_open2(ctx, codec, std::ptr::null_mut()) < 0 {
+    if (!par.is_null() && ffi::avcodec_parameters_to_context(ctx, par) < 0)
+        || ffi::avcodec_open2(ctx, codec, std::ptr::null_mut()) < 0
+    {
         ffi::avcodec_free_context(&mut ctx);
         log(&format!("ceiling: could not open the {name} decoder - lane silent for this stream"));
         return;
     }
-    log(&format!("ceiling: stream {name} {}ch {}Hz -> {:?}", (*par).ch_layout.nb_channels, (*par).sample_rate,
-                 cfg.device));
+    let shape = if par.is_null() {
+        "ADTS".to_string()
+    } else {
+        format!("{}ch {}Hz", (*par).ch_layout.nb_channels, (*par).sample_rate)
+    };
+    log(&format!("ceiling: stream {name} {shape} -> {:?}", cfg.device));
     ensure_worker();
     let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
     inbox.msgs.clear();
     inbox.bytes = 0;
     inbox.overflow_logged = false;
+    inbox.last_pts = None;
     inbox.msgs.push_back(Msg::Open(Ctx(ctx), cfg));
     drop(inbox);
     WAKE.notify_one();
@@ -318,6 +355,13 @@ pub unsafe fn packet(data: *const u8, size: c_int, pts: i64) {
     }
     let bytes = std::slice::from_raw_parts(data, size as usize).to_vec();
     let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+    if inbox.last_pts.is_some_and(|last| (pts - last).abs() > JUMP_NS) {
+        // a seek: what is queued belongs to the old position (a new stream's Open stays)
+        inbox.msgs.retain(|m| matches!(m, Msg::Open(..)));
+        inbox.bytes = 0;
+        inbox.msgs.push_back(Msg::Flush);
+    }
+    inbox.last_pts = Some(pts);
     if inbox.bytes + bytes.len() > INBOX_BYTE_LIMIT {
         if !inbox.overflow_logged {
             inbox.overflow_logged = true;
@@ -332,10 +376,13 @@ pub unsafe fn packet(data: *const u8, size: c_int, pts: i64) {
 }
 
 /// The picture's position tick (`sf_event`, LG's library thread): `pts_ns` in the demuxer's timeline.
-/// Never blocks that thread: a contended tick is skipped.
+/// A repeated position (a paused picture, should the tick keep coming) does not refresh it, so it
+/// goes stale and the lane falls silent. Never blocks that thread: a contended tick is skipped.
 pub fn position_tick(pts_ns: i64) {
     if let Ok(mut t) = TICK.try_lock() {
-        *t = (pts_ns, vclock_us().max(1));
+        if t.0 != pts_ns || t.1 == 0 {
+            *t = (pts_ns, vclock_us().max(1));
+        }
     }
 }
 
@@ -462,10 +509,10 @@ impl Worker {
                 Adjust::None => {}
                 Adjust::Drop(n) => self.drop_frames(n),
                 Adjust::Pad(n) => {
+                    // early: queue silence only; the next pass measures again with it in the device
                     let silence = vec![0i16; n.min(MAX_PAD_FRAMES) * 2];
-                    if !self.write(&silence) {
-                        return;
-                    }
+                    self.write(&silence);
+                    return;
                 }
             }
         }
@@ -576,11 +623,13 @@ impl Worker {
     fn fill(&mut self, until: i64) {
         loop {
             let end = self.head.map(|h| h + frames_ns(self.buf.len()));
-            if self.dec.is_some() && end.is_some_and(|e| e >= until) {
-                return;
-            }
+            let full = self.dec.is_some() && end.is_some_and(|e| e >= until);
             let msg = {
                 let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+                // a full buffer still takes a seek's Flush or a new stream's Open at once
+                if full && matches!(inbox.msgs.front(), None | Some(Msg::Packet(..))) {
+                    return;
+                }
                 let m = inbox.msgs.pop_front();
                 if let Some(Msg::Packet(b, _)) = &m {
                     inbox.bytes -= b.len();
@@ -594,6 +643,12 @@ impl Worker {
                     if until == i64::MIN {
                         return; // only the Open was wanted: decode when the playhead says what
                     }
+                }
+                Some(Msg::Flush) => {
+                    self.buf.clear();
+                    self.head = None;
+                    self.flush = true;
+                    self.sync.unlock();
                 }
                 Some(Msg::Packet(bytes, pts)) => {
                     if until != i64::MIN && pts < until - DECODE_LEAD_NS - STALE_PACKET_NS {
@@ -741,6 +796,29 @@ mod tests {
         }
         assert!(trimmed.is_some_and(|n| n > 0 && n <= 960), "a steady +20 ms error is trimmed: {trimmed:?}");
         assert_eq!(s.step(-RESYNC_NS - 1), Adjust::Drop(5760)); // a seek-sized jump resyncs at once
+    }
+
+    #[test]
+    fn a_seek_drops_the_queued_packets_and_flushes() {
+        ACTIVE.store(true, Ordering::Release);
+        let b = [0u8; 4];
+        unsafe {
+            packet(b.as_ptr(), 4, 600_000_000_000);
+            packet(b.as_ptr(), 4, 600_032_000_000);
+            packet(b.as_ptr(), 4, 590_000_000_000); // back 10 s
+        }
+        let mut inbox = INBOX.lock().unwrap();
+        let kinds: Vec<&str> = inbox.msgs.iter().map(|m| match m {
+            Msg::Flush => "flush",
+            Msg::Packet(_, p) if *p == 590_000_000_000 => "new",
+            Msg::Packet(..) => "old",
+            Msg::Open(..) => "open",
+        }).collect();
+        assert_eq!((kinds, inbox.bytes), (vec!["flush", "new"], 4));
+        inbox.msgs.clear();
+        inbox.bytes = 0;
+        inbox.last_pts = None;
+        ACTIVE.store(false, Ordering::Release);
     }
 
     #[test]

@@ -4373,6 +4373,8 @@ fn hls_feed_segment(
             session.media().publish(DemuxEffect::VideoTailNs(au.pts_ns));
         } else {
             session.media().publish(DemuxEffect::AudioTailNs(au.pts_ns));
+            // ceiling fork: the lane decodes a copy of what the TV was just given
+            unsafe { crate::ceiling::packet(au.data.as_ptr(), au.data.len() as c_int, au.pts_ns) };
         }
     }
     Ok(())
@@ -5329,6 +5331,7 @@ fn hls_demux(
     // otherwise log nothing at all. Cleared here rather than on teardown: this is the one place
     // that runs exactly once per HLS demux, whatever ended the previous one.
     HLS_LAST_VIDEO.store(u64::MAX, Ordering::Relaxed);
+    crate::ceiling::open_hls(FEED_AUDIO.load(Ordering::Relaxed)); // ceiling fork: one lane decoder per HLS playback
     if let Some(start) = abr.as_ref() {
         session.media().publish(DemuxEffect::AbrHlsStart {
             kbps: i64::from(start.initial_kbps()),
