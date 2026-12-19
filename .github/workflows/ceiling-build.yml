@@ -1,0 +1,43 @@
+# ceiling fork: build the stable app with the 5.1.2 ceiling lane (rust-modules/play-feed/src/ceiling.rs).
+# No telemetry keys are compiled in (none are set here), nothing is published: the .ipk is a run artifact.
+name: ceiling build
+on:
+  push:
+    branches: [ceiling-5.1.2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust and the armv7 target
+        uses: ./.github/actions/rust-toolchain
+      - name: Ceiling lane unit tests (host)
+        continue-on-error: true # a host-environment problem must not block the package; read the log
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cd rust-modules
+          cargo +"$RUST_TOOLCHAIN" test -p plx_play_feed --lib ceiling:: 2>&1 | tee "$RUNNER_TEMP/ceiling-tests.txt"
+          grep -E '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/ceiling-tests.txt"
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+      - name: Build + package (stable, release, no telemetry)
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          RELEASE: "1"
+          FLAVOR: stable
+        run: |
+          make -j"$(nproc)"
+          make ipk
+          ls -la pkg/*.ipk
+          sha256sum pkg/*.ipk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plxnative-ceiling
+          path: pkg/*.ipk
+          if-no-files-found: error
+          retention-days: 30

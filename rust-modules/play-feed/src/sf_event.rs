@@ -346,6 +346,7 @@ pub fn sf_on_event_inner(ty: c_int, num: i64, s: *const c_char, scope: shared::E
         // back from the pipeline's timeline to film time (`from_sink_ns`; identity at 1x)
         let num = crate::shared::from_sink_ns(num);
         FEED_SHARED.pres_fed.store(num, Relaxed); // raw fed pts, for the feed-ahead throttle
+        crate::ceiling::position_tick(num - FEED_SHARED.pts_shift.load(Relaxed)); // ceiling fork
         let content_ns = num - FEED_SHARED.pts_shift.load(Relaxed) + FEED_SHARED.disp_base.load(Relaxed);
         FEED_SHARED.playpos_ns.store(content_ns, Relaxed);
         FEED_SHARED.reported_playpos_ns.store(content_ns, Relaxed);

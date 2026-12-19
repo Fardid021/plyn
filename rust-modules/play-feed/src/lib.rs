@@ -2,6 +2,7 @@
 //! Payload builders take resolved facts; the physical Load worker reads sound output and logs.
 
 pub mod aq;
+pub mod ceiling; // ceiling fork: 5.1.2 ceiling pair on a USB sound card
 pub mod control;
 pub mod dv_start;
 pub mod era_callbacks;

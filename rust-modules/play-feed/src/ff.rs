@@ -6339,6 +6339,14 @@ pub fn demux(
                     free_avio(avio);
                     break;
                 }
+                // ceiling fork: the ceiling lane decodes its own copy of this track (null = off for this open).
+                crate::ceiling::open_stream(
+                    if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL {
+                        stream_codecpar(*streams.add(ai as usize)) as *const _
+                    } else {
+                        std::ptr::null()
+                    },
+                );
                 let mut pcm_dec: Option<crate::ff_pcm::PcmDecoder> = None;
                 if let Some(name) = app_decoded.as_deref().filter(|_| {
                     FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL
@@ -6908,6 +6916,7 @@ pub fn demux(
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
                         let pts = pts_ns(pkt, ast);
+                        crate::ceiling::packet((*pkt).data, (*pkt).size, pts); // ceiling fork
                         if headroom.first_audio_ns.is_none() {
                             // Before the push, so the feed thread that pops this AU sees it: the
                             // audio lane feeds a late-starting track's first AU on this mark.
