@@ -2818,7 +2818,8 @@ fn forced_direct_play_refuses_an_unplayable_session_pick() {
         "cold-forced-session-pick",
         2,
         MDE_DIRECTPLAY,
-        vec![cold_track(1, "ac3", "rus", true, ""), cold_track(2, "truehd", "eng", false, "")],
+        // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3); MP3 is the unplayable pick
+        vec![cold_track(1, "ac3", "rus", true, ""), cold_track(2, "mp3", "eng", false, "")],
         Vec::new(),
         "ac3",
         |env, _| { env.direct_play_mode = DirectPlayMode::Forced; env.audio_sid = 2; },
@@ -2871,13 +2872,14 @@ fn forced_direct_play_keeps_its_stand_in() {
         "cold-forced-stand-in",
         2,
         MDE_DIRECTPLAY,
+        // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3); MP3 is the default needing a stand-in
         vec![
-            cold_track(1, "truehd", "eng", true, ""),
+            cold_track(1, "mp3", "eng", true, ""),
             cold_track(2, "ac3", "eng", false, "Commentary"),
             cold_track(3, "ac3", "fra", false, ""),
         ],
         Vec::new(),
-        "truehd",
+        "mp3",
         |env, _| env.direct_play_mode = DirectPlayMode::Forced,
     );
     assert!(plan.verdict.is_none(), "{:?}", plan.verdict);
@@ -3196,9 +3198,9 @@ fn forced_resolve_plays_the_last_resort_stand_in_for_a_surround_dts_main() {
 #[cfg(feature = "devtriggers")]
 fn forced_resolve_keeps_the_native_stand_in_when_the_intended_codec_is_not_enabled() {
     forced_measured_probes_stream(
-        "cold-forced-truehd-stand-in",
-        vec![cold_track(1, "truehd", "jpn", true, ""), cold_track(2, "ac3", "eng", false, "")],
-        "truehd",
+        "cold-forced-mp3-stand-in", // ceiling fork: TrueHD now plays under Force; MP3 is the unmeasured codec
+        vec![cold_track(1, "mp3", "jpn", true, ""), cold_track(2, "ac3", "eng", false, "")],
+        "mp3",
         "2",
         "the English AC3 stand-in",
     );
@@ -3212,20 +3214,20 @@ fn forced_resolve_keeps_the_native_stand_in_when_the_intended_codec_is_not_enabl
 fn forced_resolve_still_refuses_an_unmeasured_lossy_codec() {
     use plx_platform::devcaps::AppLossy;
     let (plan, _) = forced_resolve_with_policy(
-        "cold-forced-truehd-unmeasured",
-        vec![cold_track(1, "truehd", "eng", true, "")],
-        "truehd",
+        "cold-forced-mp3-unmeasured", // ceiling fork: TrueHD now plays under Force; MP3 is the unmeasured codec
+        vec![cold_track(1, "mp3", "eng", true, "")],
+        "mp3",
         AppLossy::Measured,
     );
     let Some(PlayVerdict::Forced(ForcedFailure::Audio { codec })) = &plan.verdict else {
         panic!("{:?}", plan.verdict);
     };
-    assert_eq!(codec, "Dolby TrueHD");
+    assert_eq!(codec, "MP3");
     assert!(plan.url.is_empty(), "no part URL may reach the Load: {}", plan.url);
     let (plan, _) = forced_resolve_with_policy(
-        "cold-forced-truehd-all",
-        vec![cold_track(1, "truehd", "eng", true, "")],
-        "truehd",
+        "cold-forced-mp3-all",
+        vec![cold_track(1, "mp3", "eng", true, "")],
+        "mp3",
         AppLossy::All,
     );
     assert!(plan.verdict.is_none(), "every lossy row is enabled under the debug policy: {:?}", plan.verdict);

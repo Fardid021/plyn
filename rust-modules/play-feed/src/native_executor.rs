@@ -1930,7 +1930,8 @@ pub fn load_audio(
     // A speed session declares PCM whatever the codec is called, so it needs no payload name for it
     // (`mp3`, `vorbis` and `truehd` have none): its diagnostic code stays the codec's when it has one.
     let (name, diagnostic) = if session_rate != crate::shared::RATE_NORMAL {
-        ("PCM", declared.map_or(5, |(_, code)| code))
+        // ceiling fork: a re-encoded codec's declared AC3 is not its own name; at a speed it is plain PCM
+        ("PCM", declared.filter(|_| !plx_platform::devcaps::app_reencodes(codec)).map_or(5, |(_, code)| code))
     } else {
         declared?
     };

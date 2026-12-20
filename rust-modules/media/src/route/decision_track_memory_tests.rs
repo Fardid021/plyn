@@ -1243,8 +1243,9 @@ fn a_pick_the_route_refuses_writes_nothing() {
     restore_direct_play_mode(DirectPlayMode::Disabled);
     assert!(forced_direct_play(&ps), "setup: Force Direct Play is on");
 
-    let truehd = CarriedAudio { sid: 9, ordinal: 0, codec: "truehd".into(), channels: 8, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
-    assert!(!commit_audio_pick(&mut ps, truehd, Some(japanese_eac3())), "the route refuses TrueHD it cannot feed");
+    // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3); MP3 is the track it cannot feed
+    let mp3 = CarriedAudio { sid: 9, ordinal: 0, codec: "mp3".into(), channels: 2, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
+    assert!(!commit_audio_pick(&mut ps, mp3, Some(japanese_eac3())), "the route refuses MP3 it cannot feed");
     assert_eq!(remembered_anything(""), Vec::<TrackMemoryEntry>::new(), "and the refused pick wrote nothing");
 
     let eac3 = CarriedAudio { sid: 10, ordinal: 1, codec: "eac3".into(), channels: 6, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
