@@ -80,8 +80,11 @@ const DECODE_LEAD_NS: i64 = 300_000_000;
 const STALE_PACKET_NS: i64 = 500_000_000;
 /// Consecutive packets further apart than this, either way, are a seek: drop what is queued.
 const JUMP_NS: i64 = 2_000_000_000;
-/// Compressed bytes waiting for the lane; the demuxer runs only a few seconds ahead (1 MiB audio lane).
-const INBOX_BYTE_LIMIT: usize = 8 << 20;
+/// Compressed bytes waiting for the lane: everything the demuxer has read ahead of the picture. A TrueHD 7.1
+/// track runs to ~18 Mbit/s and 8 MiB overflowed on the TV within seconds of a 4K start.
+const INBOX_BYTE_LIMIT: usize = 32 << 20;
+/// How often a playing lane logs its timing.
+const STATS_EVERY: Duration = Duration::from_secs(30);
 const RELEASE_AFTER: Duration = Duration::from_secs(3);
 const REOPEN_AFTER: Duration = Duration::from_secs(3);
 const MAX_PAD_FRAMES: usize = (RATE as usize) / 5; // 200 ms of silence per write at most
@@ -221,6 +224,11 @@ impl SyncState {
     pub fn unlock(&mut self) {
         self.locked = false;
     }
+
+    /// The smoothed error, ms (positive: the lane is early).
+    pub fn smoothed_ms(&self) -> f64 {
+        self.ema_ns / 1e6
+    }
 }
 
 fn to_adjust(err_ns: i64) -> Adjust {
@@ -258,9 +266,11 @@ struct Inbox {
     bytes: usize,
     overflow_logged: bool,
     last_pts: Option<i64>,
+    /// Packets dropped because the inbox was full, since the last stats line.
+    overflowed: u32,
 }
 
-static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false, last_pts: None });
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false, last_pts: None, overflowed: 0 });
 static WAKE: Condvar = Condvar::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `vclock_us` of the last stream open or seek: a position tick from before it belongs to the old position.
@@ -384,6 +394,7 @@ pub unsafe fn packet(data: *const u8, size: c_int, pts: i64) {
             inbox.overflow_logged = true;
             log("ceiling: inbox full - dropping packets (lane will resync)");
         }
+        inbox.overflowed += 1;
         return;
     }
     inbox.bytes += bytes.len();
@@ -459,6 +470,11 @@ struct Worker {
     retry_at: Option<Instant>,
     open_failed_logged: bool,
     out: Vec<i16>,
+    /// Timing readout: next stats line, last raw error, and the drop/pad corrections since the last line.
+    stats_at: Option<Instant>,
+    last_err_ns: i64,
+    drops: u32,
+    pads: u32,
 }
 
 impl Worker {
@@ -496,6 +512,7 @@ impl Worker {
 
     fn play(&mut self, playhead: i64) {
         self.idle_since = None;
+        self.log_stats();
         let Some(cfg) = self.dec.as_ref().map(|d| d.cfg.clone()) else {
             // nothing opened yet: take the Open, if any
             self.fill(i64::MIN);
@@ -526,10 +543,15 @@ impl Worker {
         let target = playhead + frames_ns(delay.max(0) as usize) - cfg.offset_ns; // positive offset: heard later
         self.fill(target + DECODE_LEAD_NS);
         if let Some(head) = self.head {
+            self.last_err_ns = head - target;
             match self.sync.step(head - target) {
                 Adjust::None => {}
-                Adjust::Drop(n) => self.drop_frames(n),
+                Adjust::Drop(n) => {
+                    self.drops += 1;
+                    self.drop_frames(n);
+                }
                 Adjust::Pad(n) => {
+                    self.pads += 1;
                     // early: queue silence only; the next pass measures again with it in the device
                     let silence = vec![0i16; n.min(MAX_PAD_FRAMES) * 2];
                     self.write(&silence);
@@ -612,6 +634,27 @@ impl Worker {
             self.sync.unlock(); // an underrun moved the clock: resync
         }
         true
+    }
+
+    /// Every [`STATS_EVERY`] while playing: how closely the lane follows the picture, and what it corrected.
+    fn log_stats(&mut self) {
+        let now = Instant::now();
+        if self.stats_at.is_some_and(|t| now < t) {
+            return;
+        }
+        if self.stats_at.is_some() {
+            let (queued, overflowed) = {
+                let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+                (inbox.bytes, std::mem::take(&mut inbox.overflowed))
+            };
+            log(&format!(
+                "ceiling: timing err={:.1}ms smoothed={:.1}ms drops={} pads={} queued={}KiB overflowed={}",
+                self.last_err_ns as f64 / 1e6, self.sync.smoothed_ms(), self.drops, self.pads, queued / 1024, overflowed
+            ));
+        }
+        self.drops = 0;
+        self.pads = 0;
+        self.stats_at = Some(now + STATS_EVERY);
     }
 
     /// No device: drop queued packets the picture has passed, undecoded.
