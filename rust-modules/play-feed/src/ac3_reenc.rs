@@ -142,12 +142,27 @@ impl Ac3Reencoder {
         if ffi::avcodec_parameters_to_context(me.dec, par) < 0 || ffi::avcodec_open2(me.dec, dcodec, std::ptr::null_mut()) < 0 {
             return Err("the decoder did not open".into());
         }
-        // by name, as `venc` sets its encoder: no AVCodecContext offsets
-        for (k, v) in [("ar", "48000"), ("ch_layout", "5.1(side)"), ("sample_fmt", "fltp"), ("b", "640000"), ("time_base", "1/48000")] {
-            let (k0, v0) = (format!("{k}\0"), format!("{v}\0"));
-            if ffi::av_opt_set(me.enc as *mut c_void, k0.as_ptr() as *const c_char, v0.as_ptr() as *const c_char, 0) < 0 {
-                return Err(format!("the AC-3 encoder refused {k}={v}"));
-            }
+        // The encoder's shape goes in through AVCodecParameters (no AVCodecContext offsets): FFmpeg 9 has no
+        // `sample_fmt` AVOption, and `avcodec_parameters_to_context` copies format, layout, rate and bit rate.
+        let mut shape = ffi::avcodec_parameters_alloc();
+        if shape.is_null() {
+            return Err("out of memory".into());
+        }
+        (*shape).codec_type = ffi::AVMEDIA_TYPE_AUDIO;
+        (*shape).format = AV_SAMPLE_FMT_FLTP;
+        (*shape).sample_rate = RATE as c_int;
+        (*shape).bit_rate = 640_000;
+        (*shape).ch_layout.order = CH_ORDER_NATIVE;
+        (*shape).ch_layout.nb_channels = OUT_CH as c_int;
+        (*shape).ch_layout.u_mask = MASK_5_1_SIDE;
+        let r = ffi::avcodec_parameters_to_context(me.enc, shape);
+        ffi::avcodec_parameters_free(&mut shape);
+        if r < 0 {
+            return Err(format!("the AC-3 encoder refused 5.1(side) fltp 48 kHz ({r})"));
+        }
+        // `time_base` is still an AVOption, as `venc` sets it
+        if ffi::av_opt_set(me.enc as *mut c_void, b"time_base\0".as_ptr() as *const c_char, b"1/48000\0".as_ptr() as *const c_char, 0) < 0 {
+            return Err("the AC-3 encoder refused time_base=1/48000".into());
         }
         if ffi::avcodec_open2(me.enc, ecodec, std::ptr::null_mut()) < 0 {
             return Err("the AC-3 encoder did not open".into());
