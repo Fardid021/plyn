@@ -6784,6 +6784,9 @@ pub fn demux(
                         if let Some(dec) = pcm_dec.as_mut() {
                             dec.reset_stream();
                         }
+                        if let Some(enc) = ac3_enc.as_mut() {
+                            enc.restart(true); // ceiling fork
+                        }
                         if let Some(batch) = pcm_batch.as_mut() {
                             batch.clear();
                         }

@@ -29,7 +29,7 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           cd rust-modules
-          for t in "plx_platform devcaps::" "plx_plex transcoder" "plx_media audio"; do
+          for t in "plx_platform devcaps::" "plx_plex transcoder" "plx_media ::"; do
             set -- $t
             echo "== $1 $2"
             cargo +"$RUST_TOOLCHAIN" test -p "$1" --lib "$2" 2>&1 | grep -E '^test .* FAILED|^test result:|panicked at|^error' | head -60 || true

@@ -1488,11 +1488,12 @@ mod tests {
         };
         let ends = |m: &mut OpenRecovery, refusal: LoadRefusal, f: OpenFacts, what: &str| ends_as(m, refusal, f, false, what);
         ends(&mut measured_machine(), SHUT, OpenFacts { audio: audio("ac3", 6), ..base() }, "ac3: no row to enable");
-        let (_, fx) = run(&mut measured_machine(), refused(SHUT, OpenFacts { audio: audio("truehd", 8), ..base() }));
+        // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3), so MP3 is the unmeasured codec here
+        let (_, fx) = run(&mut measured_machine(), refused(SHUT, OpenFacts { audio: audio("mp3", 2), ..base() }));
         assert_eq!(
             fx,
-            [RecoveryEffect::NameRefusedAudio { codec: "truehd".into() }, RecoveryEffect::ShowError { refusal: SHUT }],
-            "truehd: unmeasured, not played, and the codec is named"
+            [RecoveryEffect::NameRefusedAudio { codec: "mp3".into() }, RecoveryEffect::ShowError { refusal: SHUT }],
+            "mp3: unmeasured, not played, and the codec is named"
         );
         ends(&mut measured_machine(), LoadRefusal::TimedOut, base(), "a timeout names no pipeline refusal");
         ends(&mut measured_machine(), LoadRefusal::SourceFailed, base(), "a source failure is not the pipeline's");
@@ -1919,7 +1920,8 @@ mod tests {
         };
         // Positive: a set with no DTS row, TrueHD, an FHD video that is not the suspect.
         assert_eq!(end(assumed(), base(audio("dca", 6), h264(1920, 1080))), named("dca"));
-        assert_eq!(end(assumed(), base(audio("truehd", 8), None)), named("truehd"));
+        // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3), so MP3 is the refused codec here
+        assert_eq!(end(assumed(), base(audio("mp3", 2), None)), named("mp3"));
         // Row 2: Opus plays under Force on a table that lists it.
         assert_eq!(end(OpenRecovery::new(opus_start()), base(audio("opus", 2), h264(1920, 1080))), ERROR, "opus");
         // Row 6: FLAC/ALAC are decoded by the app and the TV is fed PCM.

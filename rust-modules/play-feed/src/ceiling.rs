@@ -273,13 +273,14 @@ struct Inbox {
 static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false, last_pts: None, overflowed: 0 });
 static WAKE: Condvar = Condvar::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The lane's sound card is open (set beside `Pcm`'s open, cleared by its drop).
-static DEVICE_OPEN: AtomicBool = AtomicBool::new(false);
+/// The lane's sound card failed its last open, or was lost. Optimistic (false) until then: the TV's audio
+/// runs seconds ahead of the lane opening its card, and those seconds would otherwise fold the back pair.
+static DEVICE_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// The ceiling is playing this stream's back pair: the AC-3 re-encode (`ac3_reenc.rs`) then leaves it out
-/// of the TV's 5.1, else folds it into the sides.
+/// The ceiling plays this stream's back pair: the AC-3 re-encode (`ac3_reenc.rs`) then leaves it out of the
+/// TV's 5.1, else folds it into the sides.
 pub fn back_pair_playing() -> bool {
-    ACTIVE.load(Ordering::Acquire) && DEVICE_OPEN.load(Ordering::Acquire)
+    ACTIVE.load(Ordering::Acquire) && !DEVICE_FAILED.load(Ordering::Acquire)
 }
 /// `vclock_us` of the last stream open or seek: a position tick from before it belongs to the old position.
 static FLUSHED_AT: AtomicU64 = AtomicU64::new(0);
@@ -460,7 +461,6 @@ struct Pcm(*mut c_void);
 
 impl Drop for Pcm {
     fn drop(&mut self) {
-        DEVICE_OPEN.store(false, Ordering::Release);
         unsafe { snd_pcm_close(self.0) };
     }
 }
@@ -606,6 +606,7 @@ impl Worker {
         if r < 0 {
             if !self.open_failed_logged {
                 self.open_failed_logged = true;
+                DEVICE_FAILED.store(true, Ordering::Release);
                 log(&format!("ceiling: cannot open {dev:?} ({r}) - retrying every {}s", REOPEN_AFTER.as_secs()));
             }
             self.retry_at = Some(Instant::now() + REOPEN_AFTER);
@@ -614,7 +615,7 @@ impl Worker {
         log(&format!("ceiling: {dev:?} open"));
         self.open_failed_logged = false;
         self.pcm = Some(Pcm(p));
-        DEVICE_OPEN.store(true, Ordering::Release);
+        DEVICE_FAILED.store(false, Ordering::Release);
         self.running = false;
         true
     }
@@ -636,6 +637,7 @@ impl Worker {
             }
             if unsafe { snd_pcm_recover(pcm, r as c_int, 1) } < 0 {
                 log(&format!("ceiling: device lost ({r}) - will reopen"));
+                DEVICE_FAILED.store(true, Ordering::Release);
                 self.pcm = None;
                 self.running = false;
                 self.retry_at = Some(Instant::now() + REOPEN_AFTER);

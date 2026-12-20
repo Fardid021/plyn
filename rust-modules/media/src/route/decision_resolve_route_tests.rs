@@ -2831,7 +2831,8 @@ fn forced_direct_play_refuses_an_unplayable_session_pick() {
 #[test]
 #[cfg(feature = "devtriggers")]
 fn forced_audio_refusal_names_the_codec() {
-    for (name, raw, shown) in [("cold-forced-names-dca", "dca", "DTS"), ("cold-forced-names-truehd", "truehd", "Dolby TrueHD")] {
+    // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3), so MP3 is the second refused codec
+    for (name, raw, shown) in [("cold-forced-names-dca", "dca", "DTS"), ("cold-forced-names-mp3", "mp3", "MP3")] {
         let (plan, _) = cold_audio_resolve(
             name,
             2,

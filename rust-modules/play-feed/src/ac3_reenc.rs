@@ -2,8 +2,9 @@
 //! AC-3 5.1(side) at 640 kbit/s for the TV, so Force Direct Play plays it and the optical output carries
 //! Dolby Digital. The 5.1 keeps the front, centre, LFE and side channels. A 7.1 track's back pair is left
 //! to the ceiling lane (`ceiling.rs`, which decodes the same track) while that lane plays, and folded into
-//! the sides at -3 dB while it does not, so no channel is ever lost. The Load declares `AC3` for TrueHD
-//! (`audio_payload_codec`); Force Direct Play admits it (`devcaps::Caps::forced_feeds_audio`).
+//! the sides at -3 dB while it does not; a 6.1 back centre goes to both sides at -3 dB. The Load declares
+//! `AC3` for TrueHD (`audio_payload_codec`); Force Direct Play admits it (`devcaps::app_reencodes`).
+//! ponytail: wide, top and second-LFE channels (not in film TrueHD layouts) are dropped.
 
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -37,33 +38,36 @@ const FC: u64 = 0x4;
 const LFE: u64 = 0x8;
 const BL: u64 = 0x10;
 const BR: u64 = 0x20;
+const BC: u64 = 0x100;
 const SL: u64 = 0x200;
 const SR: u64 = 0x400;
+const FOLD: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// Where a source channel `bit` of layout `mask` goes in the 5.1(side) output (FL FR FC LFE SL SR), and
 /// at what gain. A back pair is the surround pair of a layout without sides; beside sides it is the
 /// ceiling's (`back_elsewhere`), or folded into the sides at -3 dB.
-fn route(mask: u64, bit: u64, back_elsewhere: bool) -> Option<(usize, f32)> {
+fn route(mask: u64, bit: u64, back_elsewhere: bool) -> &'static [(usize, f32)] {
     let has_side = mask & (SL | SR) != 0;
-    let fold = std::f32::consts::FRAC_1_SQRT_2;
     match bit {
-        FL => Some((0, 1.0)),
-        FR => Some((1, 1.0)),
-        FC => Some((2, 1.0)),
-        LFE => Some((3, 1.0)),
-        SL => Some((4, 1.0)),
-        SR => Some((5, 1.0)),
-        BL | BR if !has_side => Some((if bit == BL { 4 } else { 5 }, 1.0)),
-        BL | BR if back_elsewhere => None,
-        BL => Some((4, fold)),
-        BR => Some((5, fold)),
-        _ => None,
+        FL => &[(0, 1.0)],
+        FR => &[(1, 1.0)],
+        FC => &[(2, 1.0)],
+        LFE => &[(3, 1.0)],
+        SL => &[(4, 1.0)],
+        SR => &[(5, 1.0)],
+        BL if !has_side => &[(4, 1.0)],
+        BR if !has_side => &[(5, 1.0)],
+        BL | BR if back_elsewhere => &[],
+        BL => &[(4, FOLD)],
+        BR => &[(5, FOLD)],
+        BC => &[(4, FOLD), (5, FOLD)],
+        _ => &[],
     }
 }
 
 /// The routes of every source channel, in channel order; a layout with no mask is read as FFmpeg's
 /// default for its count.
-fn routes(mask: u64, channels: usize, back_elsewhere: bool) -> Vec<Option<(usize, f32)>> {
+fn routes(mask: u64, channels: usize, back_elsewhere: bool) -> Vec<&'static [(usize, f32)]> {
     let mask = match (mask, channels) {
         (m, _) if m != 0 => m,
         (_, 1) => FC,
@@ -165,7 +169,8 @@ impl Ac3Reencoder {
         self.queue[0].len()
     }
 
-    fn restart(&mut self, seek: bool) {
+    /// Drop the queued samples; `seek` also flushes the decoder (ff.rs calls it on every seek).
+    pub fn restart(&mut self, seek: bool) {
         self.queue.iter_mut().for_each(Vec::clear);
         self.head = None;
         if seek {
@@ -176,13 +181,17 @@ impl Ac3Reencoder {
     /// Decode one packet at `pts` (ns); returns the AC-3 frames now complete, each with its pts.
     pub unsafe fn push(&mut self, data: *const u8, size: c_int, pts: i64) -> &[(i64, Vec<u8>)] {
         self.out.clear();
+        if data.is_null() || size <= 0 {
+            return &self.out; // an empty packet would put the decoder into its drain (EOF) state
+        }
         if let Some(head) = self.head {
             let off = (pts - (head + self.queued() as i64 * 1_000_000_000 / RATE)).abs();
             if off > DRIFT_NS {
                 self.restart(off > SEEK_NS);
             }
         }
-        if self.head.is_none() {
+        if self.queued() == 0 {
+            // the next decoded sample is this packet's first (a packet before a major sync decodes to nothing)
             self.head = Some(pts);
         }
         (*self.din).data = data as *mut u8; // not ref-counted: send_packet copies it
@@ -225,27 +234,32 @@ impl Ac3Reencoder {
         let start = self.queued();
         self.queue.iter_mut().for_each(|q| q.resize(start + nb, 0.0));
         for (c, r) in routes.iter().enumerate() {
-            let Some((o, w)) = *r else { continue };
-            for i in 0..nb {
-                let (plane, idx) = if planar { (*data.add(c), i) } else { (*data, i * channels + c) };
-                self.queue[o][start + i] += crate::ceiling::read_sample(plane, idx, width, fmt) * w;
+            for &(o, w) in r.iter() {
+                for i in 0..nb {
+                    let (plane, idx) = if planar { (*data.add(c), i) } else { (*data, i * channels + c) };
+                    self.queue[o][start + i] += crate::ceiling::read_sample(plane, idx, width, fmt) * w;
+                }
             }
         }
     }
 
     unsafe fn encode(&mut self) {
         let head = self.head.unwrap_or(0);
+        self.head = Some(head + FRAME_NS);
         if ffi::av_frame_make_writable(self.eframe) < 0 {
             self.error("frame not writable");
+            self.queue.iter_mut().for_each(|q| drop(q.drain(..FRAME)));
             return;
         }
         let planes = (self.eframe as *mut u8).add(OFF_FRAME_DATA) as *const *mut f32;
         for (o, q) in self.queue.iter_mut().enumerate() {
-            std::ptr::copy_nonoverlapping(q.as_ptr(), *planes.add(o), FRAME);
-            q.drain(..FRAME);
+            // a fold can sum past full scale: clip here rather than in the encoder's coefficients
+            let plane = std::slice::from_raw_parts_mut(*planes.add(o), FRAME);
+            for (d, s) in plane.iter_mut().zip(q.drain(..FRAME)) {
+                *d = s.clamp(-1.0, 1.0);
+            }
         }
         *((self.eframe as *mut u8).add(OFF_FRAME_PTS) as *mut i64) = head * RATE / 1_000_000_000;
-        self.head = Some(head + FRAME_NS);
         let r = ffi::avcodec_send_frame(self.enc, self.eframe);
         if r < 0 {
             self.error(&format!("encode {r}"));
@@ -275,23 +289,31 @@ mod tests {
     fn a_7_1_track_sends_its_back_pair_to_the_ceiling_or_folds_it() {
         let m = MASK_5_1_SIDE | BL | BR; // FL FR FC LFE BL BR SL SR
         let on = routes(m, 8, true);
-        assert_eq!(on, [Some((0, 1.0)), Some((1, 1.0)), Some((2, 1.0)), Some((3, 1.0)), None, None, Some((4, 1.0)), Some((5, 1.0))]);
+        let want: [&[(usize, f32)]; 8] = [&[(0, 1.0)], &[(1, 1.0)], &[(2, 1.0)], &[(3, 1.0)], &[], &[], &[(4, 1.0)], &[(5, 1.0)]];
+        assert_eq!(on, want);
         let off = routes(m, 8, false);
-        assert_eq!(off[4], Some((4, std::f32::consts::FRAC_1_SQRT_2)));
-        assert_eq!(off[5], Some((5, std::f32::consts::FRAC_1_SQRT_2)));
+        assert_eq!((off[4], off[5]), (&[(4, FOLD)][..], &[(5, FOLD)][..]));
     }
 
     #[test]
     fn a_5_1_back_track_keeps_its_surrounds() {
         let m = FL | FR | FC | LFE | BL | BR;
         for ceiling in [true, false] {
-            assert_eq!(routes(m, 6, ceiling)[4..], [Some((4, 1.0)), Some((5, 1.0))], "ceiling={ceiling}");
+            let want: [&[(usize, f32)]; 2] = [&[(4, 1.0)], &[(5, 1.0)]];
+            assert_eq!(routes(m, 6, ceiling)[4..], want, "ceiling={ceiling}");
         }
     }
 
     #[test]
     fn a_layout_without_a_mask_reads_as_the_default_for_its_count() {
         assert_eq!(routes(0, 8, true), routes(MASK_5_1_SIDE | BL | BR, 8, true));
-        assert_eq!(routes(0, 2, true), [Some((0, 1.0)), Some((1, 1.0))]);
+        let want: [&[(usize, f32)]; 2] = [&[(0, 1.0)], &[(1, 1.0)]];
+        assert_eq!(routes(0, 2, true), want);
+    }
+
+    #[test]
+    fn a_6_1_back_centre_goes_to_both_sides() {
+        let m = MASK_5_1_SIDE | BC; // FL FR FC LFE BC SL SR
+        assert_eq!(routes(m, 7, true)[4], &[(4, FOLD), (5, FOLD)][..]);
     }
 }

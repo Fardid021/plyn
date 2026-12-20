@@ -2070,12 +2070,14 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // only the set's own decoder reaches it: the app's lossy decode is Standard's alone.
                 let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
                     match usize::try_from(*position).ok().and_then(|i| tracks.get(i)) {
-                        Some(track) => audio_natively_plays_with(&env.caps, env.direct_play_mode,
-                            &track.codec, track.channels, track.sampling_rate),
+                        // ceiling fork: a track the app re-encodes plays only through Standard's demuxer
+                        Some(track) => !plx_platform::devcaps::app_reencodes(&track.codec)
+                            && audio_natively_plays_with(&env.caps, env.direct_play_mode,
+                                &track.codec, track.channels, track.sampling_rate),
                         // No track list: the Media-level codec stands in, as the direct-play decision
                         // reads it, and no codec at all is a file with no audio.
-                        None => codec.is_empty() || audio_natively_plays_with(&env.caps,
-                            env.direct_play_mode, codec, 0, 0),
+                        None => codec.is_empty() || (!plx_platform::devcaps::app_reencodes(codec)
+                            && audio_natively_plays_with(&env.caps, env.direct_play_mode, codec, 0, 0)),
                     }
                 });
                 let request = super::uri_preflight::OriginalRequest {

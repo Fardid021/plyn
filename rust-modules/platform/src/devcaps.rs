@@ -200,6 +200,13 @@ pub(crate) fn lossy_row_enabled(row: &AppDecoded, policy: AppLossy) -> bool {
 }
 
 /// The [`APP_DECODED`] entry covering the stream whose `avcodec_get_name` is `name`.
+/// Ceiling fork: the app decodes this codec and re-encodes it to AC-3 5.1 for the TV
+/// (`play-feed/src/ac3_reenc.rs`), so Force Direct Play feeds it — but only through the Standard engine's
+/// demuxer: the TV's own pipeline (the URI engine) would get the raw stream.
+pub fn app_reencodes(codec: &str) -> bool {
+    audio_codec_id(codec) == "truehd"
+}
+
 pub fn app_decoded_by_ffmpeg_name(name: &str) -> Option<&'static AppDecoded> {
     APP_DECODED.iter().find(|c| c.codecs.contains(&name))
 }
@@ -848,7 +855,7 @@ impl Caps {
             self.audio_supports(codec, channels)
         };
         // ceiling fork: the TrueHD re-encode takes 48 kHz only (0 = not stated)
-        feeds && audio_track_fits(codec, channels, sample_rate) && (audio_codec_id(codec) != "truehd" || matches!(sample_rate, 0 | 48_000))
+        feeds && audio_track_fits(codec, channels, sample_rate) && (!app_reencodes(codec) || matches!(sample_rate, 0 | 48_000))
     }
 
     /// The app decodes this lossy track to stereo 48 kHz PCM on this value: the policy admits the
@@ -923,8 +930,7 @@ impl Caps {
         if id == "dts" {
             return self.forced_admits_dts();
         }
-        // ceiling fork: the app re-encodes TrueHD to AC-3 5.1 (`play-feed/src/ac3_reenc.rs`)
-        if id == "truehd" {
+        if app_reencodes(&id) {
             return true;
         }
         // Pipeline-only Opus and the app-decoded lossless set need only a table that was read. Such a

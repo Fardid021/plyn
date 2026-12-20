@@ -1004,7 +1004,8 @@ fn auto_and_forced_agree_on_the_dca_spelling() {
         assert!(!audio_direct_plays_with(&assumed, mode, "dca", 6, 0), "{mode:?}: no DTS row, no DTS");
     }
     assert!(audio_direct_plays_with(&assumed, DirectPlayMode::Forced, "ac3", 8, 0));
-    assert!(!audio_direct_plays_with(&assumed, DirectPlayMode::Forced, "truehd", 8, 0));
+    assert!(audio_direct_plays_with(&assumed, DirectPlayMode::Forced, "truehd", 8, 0), "ceiling fork: re-encoded");
+    assert!(!audio_direct_plays_with(&assumed, DirectPlayMode::Auto, "truehd", 8, 0));
 }
 
 /// **DTS the app decodes** (S4 PR 2): a set with no DTS row direct-plays a DTS track in
@@ -1064,7 +1065,8 @@ fn the_lossy_gate_lets_the_app_direct_play_truehd_at_any_rate_in_both_modes() {
     let off = plx_platform::devcaps::Caps::assumed();
     let on = plx_platform::devcaps::Caps::assumed().with_app_lossy();
     for mode in [DirectPlayMode::Auto, DirectPlayMode::Forced] {
-        assert!(!audio_direct_plays_with(&off, mode, "truehd", 8, 48_000), "{mode:?}: gate off");
+        // ceiling fork: with the gate off, Force still plays it (re-encoded to AC-3); Auto has the server convert it
+        assert_eq!(audio_direct_plays_with(&off, mode, "truehd", 8, 48_000), mode == DirectPlayMode::Forced, "{mode:?}: gate off");
         for rate in [0, 48_000, 96_000, 192_000] {
             for channels in [2, 6, 8] {
                 assert!(audio_direct_plays_with(&on, mode, "truehd", channels, rate), "{mode:?}: {channels}ch {rate} Hz");

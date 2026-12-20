@@ -106,7 +106,8 @@ fn force_retains_feed_limits_and_session_snapshot_across_retry_and_track_edits()
     assert!(forced_direct_play(&ps.publication()));
     assert!(audio_track_direct_plays(&ps, "eac3", 8, 0), "Force bypasses device channels");
     assert!(!audio_track_direct_plays(&ps, "dca", 6, 0), "Force admits DTS only with a table DTS row (assumed caps have none)");
-    assert!(!audio_track_direct_plays(&ps, "truehd", 8, 0));
+    assert!(audio_track_direct_plays(&ps, "truehd", 8, 0), "ceiling fork: re-encoded to AC-3 in the app");
+    assert!(!audio_track_direct_plays(&ps, "mp3", 2, 0));
     assert!(!audio_track_direct_plays(&ps, "", 0, 0));
     assert!(!video_feed_supported("vp9", plx_data::metadata::DvPresentation::NotDv, &plx_platform::devcaps::Caps::assumed()));
     let blocked_dv = plx_data::metadata::Dovi { present: true, profile: 5, bl_compat: 0, ..plx_data::metadata::Dovi::NONE }
@@ -118,7 +119,7 @@ fn force_retains_feed_limits_and_session_snapshot_across_retry_and_track_edits()
     assert!(fallback_auto_to_hls(&mut ps, 1000, 0).is_none());
     assert!(transcode_seek(&mut ps, 0).is_none());
     assert!(recover_auto_to_original(&mut ps, 0).is_none());
-    commit_audio_selection(&mut ps, CarriedAudio { sid: 9, ordinal: 0, codec: "truehd".into(), channels: 8, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 });
+    commit_audio_selection(&mut ps, CarriedAudio { sid: 9, ordinal: 0, codec: "mp3".into(), channels: 2, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 });
     assert!(play_verdict(&ps).unwrap().contains("Force Direct Play is on"));
     assert_eq!(cur_audio_sid(&ps), 0, "refusing an unsupported track leaves the current selection intact");
     restore_direct_play_mode(DirectPlayMode::Auto);
@@ -220,7 +221,7 @@ fn a_forced_pick_of_an_app_decodable_track_is_accepted() {
     assert!(!audio_decoded_in_app(&ps, "dca", 6, 48_000), "a surround track is not mixed down under Force");
     assert!(!audio_track_direct_plays(&ps, "dca", 6, 48_000));
     assert!(!audio_converted_by_server(&ps, "dca", 2, 48_000), "Forced converts nothing");
-    assert!(!audio_track_direct_plays(&ps, "truehd", 2, 48_000), "an unmeasured row stays refused");
+    assert!(!audio_track_direct_plays(&ps, "mp3", 2, 48_000), "an unmeasured row stays refused");
     assert!(!commit_audio_selection(&mut ps, dts(6)), "a DTS 5.1 pick is refused, not decoded to stereo");
     assert!(play_verdict(&ps).is_some());
     ps.play_verdict = None;

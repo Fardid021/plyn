@@ -1049,8 +1049,9 @@ fn commit_audio_selection_is_false_only_for_the_forced_refusal() {
     forced.direct_play_mode = DirectPlayMode::Forced;
     restore_direct_play_mode(DirectPlayMode::Disabled);
     assert!(forced_direct_play(&forced));
-    let truehd = CarriedAudio { sid: 9, ordinal: 0, codec: "truehd".into(), channels: 8, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
-    assert!(!commit_audio_selection(&mut forced, truehd), "Force Direct Play refuses a track it cannot feed");
+    // ceiling fork: TrueHD now plays under Force (re-encoded to AC-3), so MP3 is the refused track here
+    let mp3 = CarriedAudio { sid: 9, ordinal: 0, codec: "mp3".into(), channels: 2, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
+    assert!(!commit_audio_selection(&mut forced, mp3), "Force Direct Play refuses a track it cannot feed");
     assert_eq!(cur_audio_sid(&forced), 0, "and the selection is untouched");
     restore_direct_play_mode(DirectPlayMode::Auto);
     reset_session(&mut ps);
