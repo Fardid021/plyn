@@ -287,6 +287,27 @@ unsafe fn nth_audio_stream(fmt: *mut AVFormatContext, n: i32) -> Option<c_int> {
     None
 }
 
+/// ceiling fork: the audio stream the ceiling lane decodes: the fed stream `ai` when it has 8+ channels, else
+/// the file's first 8+-channel audio stream the bundled FFmpeg can decode (a TrueHD or DTS-HD 7.1 beside the
+/// 5.1 the TV plays), else `ai`.
+/// ponytail: the first 7.1 track wins, not language-matched; match the fed track's language if files carry several.
+unsafe fn ceiling_stream(fmt: *mut AVFormatContext, ai: c_int) -> c_int {
+    let streams = (*fmt).streams;
+    if (*stream_codecpar(*streams.add(ai as usize))).ch_layout.nb_channels >= 8 {
+        return ai;
+    }
+    for i in 0..(*fmt).nb_streams as c_int {
+        let cp = stream_codecpar(*streams.add(i as usize));
+        if (*cp).codec_type == AVMEDIA_TYPE_AUDIO
+            && (*cp).ch_layout.nb_channels >= 8
+            && !avcodec_find_decoder((*cp).codec_id).is_null()
+        {
+            return i;
+        }
+    }
+    ai
+}
+
 pub use plx_media_codecs::SpeedDecoder;
 
 /// Copy the embedded ASS headers before FFmpeg can release them, and hand over the `fonts` that
@@ -6342,10 +6363,12 @@ pub fn demux(
                     free_avio(avio);
                     break;
                 }
-                // ceiling fork: the ceiling lane decodes its own copy of this track (null = off for this open).
+                // ceiling fork: the ceiling lane decodes its own copy of the fed track, or of the file's 7.1 track
+                // when the fed one has fewer channels (null = off for this open).
+                let ceiling_ai = if ai >= 0 { ceiling_stream(fmt, ai) } else { -1 };
                 crate::ceiling::open_stream(
-                    if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL {
-                        stream_codecpar(*streams.add(ai as usize)) as *const _
+                    if ceiling_ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL {
+                        stream_codecpar(*streams.add(ceiling_ai as usize)) as *const _
                     } else {
                         std::ptr::null()
                     },
@@ -6919,7 +6942,9 @@ pub fn demux(
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
                         let pts = pts_ns(pkt, ast);
-                        crate::ceiling::packet((*pkt).data, (*pkt).size, pts); // ceiling fork
+                        if ceiling_ai == ai {
+                            crate::ceiling::packet((*pkt).data, (*pkt).size, pts); // ceiling fork
+                        }
                         if headroom.first_audio_ns.is_none() {
                             // Before the push, so the feed thread that pops this AU sees it: the
                             // audio lane feeds a late-starting track's first AU on this mark.
@@ -7052,6 +7077,10 @@ pub fn demux(
                         if let Some(cue) = sub_tracks.decode(sub_pos, pkt, *streams.add(si as usize), decode_image, bitmap_budget) {
                             session.subtitle().emit(ass_generation, cue);
                         }
+                        av_packet_unref(pkt);
+                    } else if si == ceiling_ai && FEED_AUDIO.load(Ordering::Relaxed) {
+                        // ceiling fork: the lane's own 7.1 track; never fed to the TV
+                        crate::ceiling::packet((*pkt).data, (*pkt).size, pts_ns(pkt, *streams.add(si as usize)));
                         av_packet_unref(pkt);
                     } else {
                         av_packet_unref(pkt);
