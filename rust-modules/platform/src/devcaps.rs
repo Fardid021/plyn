@@ -847,7 +847,8 @@ impl Caps {
         } else {
             self.audio_supports(codec, channels)
         };
-        feeds && audio_track_fits(codec, channels, sample_rate)
+        // ceiling fork: the TrueHD re-encode takes 48 kHz only (0 = not stated)
+        feeds && audio_track_fits(codec, channels, sample_rate) && (audio_codec_id(codec) != "truehd" || matches!(sample_rate, 0 | 48_000))
     }
 
     /// The app decodes this lossy track to stereo 48 kHz PCM on this value: the policy admits the
@@ -921,6 +922,10 @@ impl Caps {
         let id = audio_codec_id(codec);
         if id == "dts" {
             return self.forced_admits_dts();
+        }
+        // ceiling fork: the app re-encodes TrueHD to AC-3 5.1 (`play-feed/src/ac3_reenc.rs`)
+        if id == "truehd" {
+            return true;
         }
         // Pipeline-only Opus and the app-decoded lossless set need only a table that was read. Such a
         // track's own limits are [`audio_track_fits`], which the planner applies in both modes.

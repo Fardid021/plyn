@@ -2,6 +2,7 @@
 //! Payload builders take resolved facts; the physical Load worker reads sound output and logs.
 
 pub mod aq;
+pub mod ac3_reenc;
 pub mod ceiling; // ceiling fork: 5.1.2 ceiling pair on a USB sound card
 pub mod control;
 pub mod dv_start;
@@ -340,6 +341,8 @@ pub fn audio_payload_codec(codec: &str) -> Option<(&'static str, u8)> {
         "dts" => Some(("DTS", 4)),
         // SMP's Opus: raw packets plus `contents.opusInfo` ([`with_opus_info`]), as ss4s feeds it.
         "opus" => Some(("OPUS", 6)),
+        // ceiling fork: decoded and re-encoded to AC-3 5.1 in the app (`ac3_reenc.rs`)
+        crate::ac3_reenc::REENCODED => Some(("AC3", 1)),
         // decoded in the app (`ff::PcmDecoder`) and fed as PCM: libpf has no FLAC or ALAC input,
         // and LPCM arrives in containers it does not take. `PCM_AUDIO_CODECS` is the set.
         c if plx_platform::devcaps::PCM_AUDIO_CODECS.split(',').any(|p| p == c) => Some(("PCM", 5)),

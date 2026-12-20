@@ -4290,7 +4290,8 @@ mod sink_envelope_tests {
         for codec in ["alac", "ALAC", "pcm", "lpcm", "pcm_s16le", "pcm_s24le", "pcm_s32be"] {
             assert_eq!(audio_payload_codec(codec), Some(("PCM", 5)), "{codec}");
         }
-        for codec in ["truehd", "", "unknown", "pcm_f32le", "pcm_bluray", "pcm_u8"] {
+        assert_eq!(audio_payload_codec("truehd"), Some(("AC3", 1)), "ceiling fork: re-encoded in the app");
+        for codec in ["", "unknown", "pcm_f32le", "pcm_bluray", "pcm_u8"] {
             assert_eq!(audio_payload_codec(codec), None);
         }
         let ps = crate::route::PlaybackSession::IDLE;

@@ -21,8 +21,19 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           cd rust-modules
-          cargo +"$RUST_TOOLCHAIN" test -p plx_play_feed --lib ceiling:: 2>&1 | tee "$RUNNER_TEMP/ceiling-tests.txt"
+          cargo +"$RUST_TOOLCHAIN" test -p plx_play_feed --lib -- ceiling:: ac3_reenc:: 2>&1 | tee "$RUNNER_TEMP/ceiling-tests.txt"
           grep -E '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/ceiling-tests.txt"
+      - name: Upstream tests in the code the fork touches (host, informational)
+        continue-on-error: true
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cd rust-modules
+          for t in "plx_platform devcaps::" "plx_plex transcoder" "plx_media audio"; do
+            set -- $t
+            echo "== $1 $2"
+            cargo +"$RUST_TOOLCHAIN" test -p "$1" --lib "$2" 2>&1 | grep -E '^test .* FAILED|^test result:|panicked at|^error' | head -60 || true
+          done
       - id: ndk
         uses: ./.github/actions/webos-ndk
       - name: Build + package (stable, release, no telemetry)

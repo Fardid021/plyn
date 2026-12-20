@@ -273,6 +273,14 @@ struct Inbox {
 static INBOX: Mutex<Inbox> = Mutex::new(Inbox { msgs: VecDeque::new(), bytes: 0, overflow_logged: false, last_pts: None, overflowed: 0 });
 static WAKE: Condvar = Condvar::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The lane's sound card is open (set beside `Pcm`'s open, cleared by its drop).
+static DEVICE_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The ceiling is playing this stream's back pair: the AC-3 re-encode (`ac3_reenc.rs`) then leaves it out
+/// of the TV's 5.1, else folds it into the sides.
+pub fn back_pair_playing() -> bool {
+    ACTIVE.load(Ordering::Acquire) && DEVICE_OPEN.load(Ordering::Acquire)
+}
 /// `vclock_us` of the last stream open or seek: a position tick from before it belongs to the old position.
 static FLUSHED_AT: AtomicU64 = AtomicU64::new(0);
 static TICK: Mutex<(i64, u64)> = Mutex::new((0, 0));
@@ -452,6 +460,7 @@ struct Pcm(*mut c_void);
 
 impl Drop for Pcm {
     fn drop(&mut self) {
+        DEVICE_OPEN.store(false, Ordering::Release);
         unsafe { snd_pcm_close(self.0) };
     }
 }
@@ -605,6 +614,7 @@ impl Worker {
         log(&format!("ceiling: {dev:?} open"));
         self.open_failed_logged = false;
         self.pcm = Some(Pcm(p));
+        DEVICE_OPEN.store(true, Ordering::Release);
         self.running = false;
         true
     }
@@ -828,7 +838,7 @@ impl Worker {
     }
 }
 
-unsafe fn read_sample(plane: *const u8, idx: usize, width: usize, fmt: SampleFormat) -> f32 {
+pub(crate) unsafe fn read_sample(plane: *const u8, idx: usize, width: usize, fmt: SampleFormat) -> f32 {
     let p = plane.add(idx * width);
     match fmt {
         SampleFormat::U8 => (*p as f32 - 128.0) / 128.0,

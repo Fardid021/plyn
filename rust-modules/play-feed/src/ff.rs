@@ -6408,6 +6408,27 @@ pub fn demux(
                         "ff: AAC → ADTS reframing on (freq_idx={fi} ch={ch})"
                     ));
                 }
+                // ceiling fork: TrueHD, which the pipeline cannot decode, is re-encoded to AC-3 5.1 here (the
+                // Load declares AC3 for it, `audio_payload_codec`).
+                let mut ac3_enc: Option<crate::ac3_reenc::Ac3Reencoder> = None;
+                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL && pcm_dec.is_none() {
+                    let acp = stream_codecpar(*streams.add(ai as usize));
+                    if std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_bytes() == crate::ac3_reenc::REENCODED.as_bytes() {
+                        match crate::ac3_reenc::Ac3Reencoder::open(acp) {
+                            Ok(e) => {
+                                session.media().record("ff: truehd -> AC-3 5.1 re-encode on");
+                                ac3_enc = Some(e);
+                            }
+                            Err(why) => {
+                                session.media().record(&format!("ff: truehd re-encode refused — {why}"));
+                                session.media().publish(DemuxEffect::Failed);
+                                avformat_close_input(&mut fmt);
+                                free_avio(avio);
+                                break;
+                            }
+                        }
+                    }
+                }
                 let mut speed_dec = if ai >= 0 && speed_permille != crate::shared::RATE_NORMAL {
                     let d = SpeedDecoder::open(stream_codecpar(*streams.add(ai as usize)), speed_permille);
                     session.media().record(&format!(
@@ -7001,6 +7022,18 @@ pub fn demux(
                                     || state.drain_wire(),
                                 ),
                             }
+                        } else if let Some(enc) = ac3_enc.as_mut() {
+                            let mut rv = 0;
+                            for (au_pts, au) in enc.push((*pkt).data, (*pkt).size, pts) {
+                                rv = crate::aq::aq_push_gated(
+                                    aqa_p, au.as_ptr(), au.len() as c_int, *au_pts, 1, 2, gate,
+                                    || state.drain_wire(),
+                                );
+                                if rv != 0 {
+                                    break;
+                                }
+                            }
+                            rv
                         } else if dts_audio {
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             let Some(core) = dts_core_packet(raw) else {
