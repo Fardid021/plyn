@@ -2517,7 +2517,7 @@ mod tests {
         for c in ["aac", "ac3", "eac3", "EAC3"] {
             assert!(Caps::assumed().forced_feeds_audio(c), "{c}");
         }
-        assert!(!Caps::assumed().forced_feeds_audio("truehd"));
+        assert!(Caps::assumed().forced_feeds_audio("truehd"), "ceiling fork: TrueHD is re-encoded to AC-3 in the app");
     }
 
     /// `pcmInfo` can name only the rates in libpf's table (plus 44.1 kHz), so the app resamples a faster
@@ -2717,7 +2717,8 @@ mod tests {
     #[test]
     fn truehd_is_app_decoded_under_the_gate_with_no_rate_bound() {
         for off in [Caps::assumed(), parse(REAL).unwrap()] {
-            assert!(!off.app_decodes("truehd") && !off.audio_has("truehd") && !off.forced_feeds_audio("truehd"));
+            assert!(!off.app_decodes("truehd") && !off.audio_has("truehd"));
+            assert!(off.forced_feeds_audio("truehd"), "ceiling fork: TrueHD is re-encoded to AC-3 in the app");
         }
         let on = Caps::assumed().with_app_lossy();
         for codec in ["truehd", "TrueHD"] {

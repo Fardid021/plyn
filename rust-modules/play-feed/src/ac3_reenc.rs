@@ -119,7 +119,7 @@ impl Ac3Reencoder {
             return Err(format!("no {} in this FFmpeg", if dcodec.is_null() { "decoder" } else { "AC-3 encoder" }));
         }
         // Drop frees whatever was allocated, so every early return below cleans up.
-        let mut me = Ac3Reencoder {
+        let me = Ac3Reencoder {
             dec: ffi::avcodec_alloc_context3(dcodec),
             enc: ffi::avcodec_alloc_context3(ecodec),
             dframe: ffi::av_frame_alloc(),

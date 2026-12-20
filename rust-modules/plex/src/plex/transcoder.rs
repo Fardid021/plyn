@@ -1473,13 +1473,13 @@ mod tests {
     #[test]
     fn forced_profile_offers_dca_only_with_a_dts_row() {
         let without = super::forced_direct_profile_for(&Caps::assumed());
-        assert_eq!(list_of(&without, "audioCodec="), ["aac", "ac3", "eac3"]);
+        assert_eq!(list_of(&without, "audioCodec="), ["aac", "ac3", "eac3", "truehd"], "ceiling fork: TrueHD is re-encoded to AC-3 in the app");
         assert!(!without.contains("dts") && !without.contains("dca"), "{without}");
         let mut caps = Caps::assumed();
         caps.audio.push_str(",dts");
         caps.audio_channels.insert("dts".into(), 6);
         let with = super::forced_direct_profile_for(&caps);
-        assert_eq!(list_of(&with, "audioCodec="), ["aac", "ac3", "eac3", "dca"]);
+        assert_eq!(list_of(&with, "audioCodec="), ["aac", "ac3", "eac3", "dca", "truehd"], "ceiling fork: TrueHD is re-encoded to AC-3 in the app");
         assert!(!with.contains("dts"), "{with}");
     }
 
@@ -1535,9 +1535,8 @@ mod tests {
     #[test]
     fn the_lossy_gate_adds_truehd_to_both_profiles_with_no_rate_bound() {
         let off = Caps::assumed();
-        for profile in [super::profile_for(&off), super::forced_direct_profile_for(&off)] {
-            assert!(!profile.contains("truehd"), "{profile}");
-        }
+        assert!(!super::profile_for(&off).contains("truehd"));
+        assert!(super::forced_direct_profile_for(&off).contains("truehd"), "ceiling fork: TrueHD is re-encoded to AC-3 in the app");
         let on = Caps::assumed().with_app_lossy();
         let auto = super::profile_for(&on);
         assert!(list_of(&auto, "audioCodec=").contains(&"truehd".into()), "{auto}");
@@ -1558,14 +1557,14 @@ mod tests {
         use plx_platform::devcaps::AppLossy;
         let rowless = Caps { app_lossy: AppLossy::Measured, ..Caps::assumed() };
         let forced = super::forced_direct_profile_for(&rowless);
-        assert_eq!(list_of(&forced, "audioCodec="), ["aac", "ac3", "eac3", "dca"], "{forced}");
+        assert_eq!(list_of(&forced, "audioCodec="), ["aac", "ac3", "eac3", "dca", "truehd"], "ceiling fork: {forced}");
         let mut native = rowless.clone();
         native.audio.push_str(",dts");
         native.audio_channels.insert("dts".into(), 6);
-        assert_eq!(list_of(&super::forced_direct_profile_for(&native), "audioCodec="), ["aac", "ac3", "eac3", "dca"]);
+        assert_eq!(list_of(&super::forced_direct_profile_for(&native), "audioCodec="), ["aac", "ac3", "eac3", "dca", "truehd"]);
         assert_eq!(
             list_of(&super::forced_direct_profile_for(&Caps::assumed()), "audioCodec="),
-            ["aac", "ac3", "eac3"],
+            ["aac", "ac3", "eac3", "truehd"],
             "off: what shipped"
         );
         assert_eq!(super::profile_for(&rowless), super::profile_for(&Caps::assumed()), "Auto's profile is unchanged");
@@ -1578,11 +1577,10 @@ mod tests {
     #[test]
     fn force_profile_advertises_engine_formats_without_device_limits_or_transcode() {
         let p = super::forced_direct_profile_for(&Caps::assumed());
-        assert_eq!(list_of(&p, "audioCodec="), ["aac", "ac3", "eac3"], "no DTS row on the assumed caps");
+        assert_eq!(list_of(&p, "audioCodec="), ["aac", "ac3", "eac3", "truehd"], "no DTS row on the assumed caps; ceiling fork: TrueHD re-encoded");
         assert_eq!(list_of(&p, "videoCodec="), ["h264", "hevc"]);
         assert!(!p.contains("add-limitation"));
         assert!(!p.contains("transcode-target"));
-        assert!(!p.contains("truehd"));
     }
 
     /// The other side of issue #22's fallback-chain rule: on a SoC whose table has no HEVC row,
@@ -1835,7 +1833,7 @@ mod tests {
             super::forced_direct_profile_for(&Caps::assumed()),
             format!(
                 "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc&audioCodec={}&subtitleCodec={})",
-                "aac,ac3,eac3",
+                "aac,ac3,eac3,truehd", // ceiling fork: TrueHD re-encoded to AC-3 in the app
                 super::DP_SUBTITLE_CODECS,
             )
         );
